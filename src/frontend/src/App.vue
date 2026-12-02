@@ -12,6 +12,7 @@ import MappingsPage from './components/MappingsPage.vue'
 import ProxiesPage from './components/ProxiesPage.vue'
 import OverviewPage from './components/OverviewPage.vue'
 import OnlineUpdates from './components/OnlineUpdates.vue'
+import DevTunnelsPage from './components/DevTunnelsPage.vue'
 import RedisPage from './components/RedisPage.vue'
 
 const { mode, warning } = useTheme()
@@ -21,7 +22,7 @@ const authenticated = ref(false)
 const checking = ref(true)
 const sessionError = ref('')
 const loggingOut = ref(false)
-const page = ref<'overview' | 'mappings' | 'proxies' | 'redis'>('overview')
+const page = ref<'overview' | 'mappings' | 'proxies' | 'redis' | 'dev-tunnels'>('overview')
 const portStatus = ref<PortsStatus | null>(null)
 const proxyRevision = ref(0)
 const mappingRevision = ref(0)
@@ -130,18 +131,20 @@ onUnmounted(() => window.removeEventListener('session-expired', expireSession))
           <el-menu-item index="overview"><el-icon><DataLine /></el-icon><span>运行概览</span></el-menu-item>
           <el-menu-item index="mappings"><el-icon><Connection /></el-icon><span>端口映射</span></el-menu-item>
           <el-menu-item index="proxies"><el-icon><Monitor /></el-icon><span>SOCKS5 代理</span></el-menu-item>
+          <el-menu-item index="dev-tunnels"><el-icon><Connection /></el-icon><span>开发隧道</span></el-menu-item>
           <el-menu-item index="redis"><el-icon><Coin /></el-icon><span>Redis 状态</span></el-menu-item>
         </el-menu>
         <div class="sidebar-note">TCP 转发管理<br />配置按映射独立生效</div>
       </aside>
       <main class="main-content">
-        <el-alert v-if="error" type="error" :closable="false" show-icon class="global-error">
+        <el-alert v-if="error && page !== 'dev-tunnels'" type="error" :closable="false" show-icon class="global-error">
           <template #title>{{ error }}</template><span>当前展示最近一次成功快照。</span><el-button link type="primary" :disabled="loading" @click="dashboard.refresh(true)">重新加载</el-button>
         </el-alert>
         <OverviewPage v-show="page === 'overview'" :status="status" :mappings="mappings" :proxy-count="proxies.length" :loading="loading" @navigate="page = $event" />
         <PortsPanel v-show="page === 'mappings'" :active="page === 'mappings'" :revision="mappingRevision" @status="portStatus = $event" />
         <MappingsPage v-show="page === 'mappings'" :active="page === 'mappings'" :proxy-revision="proxyRevision" :port-status="portStatus" :mappings="mappings" :proxies="proxies" :loading="loading" @changed="mappingsChanged" @create-proxy="createProxy" />
         <ProxiesPage v-show="page === 'proxies'" ref="proxiesPage" :mappings="mappings" :proxies="proxies" :loading="loading" @changed="proxiesChanged" />
+        <DevTunnelsPage v-if="page === 'dev-tunnels'" />
         <RedisPage v-show="page === 'redis'" :active="page === 'redis'" />
       </main>
     </div>

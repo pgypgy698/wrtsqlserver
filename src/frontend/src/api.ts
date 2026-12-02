@@ -1,3 +1,4 @@
+import type { TunnelBundle, TunnelDraft, TunnelStatus } from './composables/devTunnelState'
 import type { PortsApplyInput, PortsStatus } from './composables/portsState'
 import type { OnlineUpdateSource } from './composables/onlineSourceState'
 import type { OnlineUpdateStatus } from './composables/onlineUpdateState'
@@ -43,8 +44,11 @@ async function request<Result>(path: string, method = 'GET', body?: unknown, tim
   if (method !== 'GET' && path !== '/login') headers['X-CSRF-Token'] = csrfToken
   const secrets = body && typeof body === 'object' && 'password' in body
     ? [String(body.password ?? '')] : []
+  const tunnel = path === '/dev-tunnels' || path.startsWith('/dev-tunnels/')
+  const credentialAction = path === '/dev-tunnels/save-server' || path === '/dev-tunnels/cert-export'
   try {
     const response = await fetch(`/api${path}`, {
+      ...(tunnel ? { cache: 'no-store', mode: 'same-origin', redirect: 'error' } as const : {}),
       method, headers, credentials: 'same-origin', signal: controller.signal,
       body: binary ? body as Blob : body === undefined ? undefined : JSON.stringify(body),
     })
@@ -61,6 +65,7 @@ async function request<Result>(path: string, method = 'GET', body?: unknown, tim
     if (!response.ok) {
       // 关键写入失败只记录方法和状态码，不记录请求体、地址或凭据。
       if (method !== 'GET') console.warn('[api] 写入失败', { method, status: response.status })
+      if (credentialAction) throw new Error(`请求未成功（HTTP ${response.status}），请核对配置及权限。`)
       const detail = payload && typeof payload === 'object' && 'error' in payload
         ? String(payload.error) : `请求失败（HTTP ${response.status}）`
       throw new Error(safeMessage(detail, secrets))
@@ -68,6 +73,9 @@ async function request<Result>(path: string, method = 'GET', body?: unknown, tim
     if (method !== 'GET') console.info('[api] 写入完成', { method, status: response.status })
     return payload as Result
   } catch (error) {
+    if (tunnel && method === 'POST' && (error instanceof TypeError || (error instanceof DOMException && error.name === 'AbortError'))) {
+      throw new Error('连接中断或超时，执行结果未确认；请先查看最新状态，不要重复提交。')
+    }
     const portsMutation = method === 'POST' && path === '/ports/apply'
     if (portsMutation && (error instanceof TypeError || (error instanceof DOMException && error.name === 'AbortError'))) {
       throw new Error('端口应用请求连接中断或超时，执行结果尚未确认。请等待服务恢复后刷新状态，不要重复提交；可能需要重新登录。')
@@ -97,7 +105,23 @@ export function errorMessage(error: unknown): string {
   return safeMessage(error instanceof Error ? error.message : '操作失败，请重试。')
 }
 
+export function canExportCertificate(secure: boolean, location: Pick<Location, 'protocol' | 'hostname'>): boolean {
+  const host = location.hostname.toLowerCase()
+  return secure && (location.protocol === 'https:' || (location.protocol === 'http:' &&
+    (host === 'localhost' || host === '[::1]' || /^127(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(host))))
+}
+
 export const api = {
+  devTunnels: () => request<TunnelStatus>('/dev-tunnels'),
+  saveTunnelServer: (server: string, token?: string) => request<TunnelStatus>('/dev-tunnels/save-server', 'POST', { server, ...(token ? { token } : {}) }),
+  revealTunnelServer: (password: string) => request<{ server: string }>('/dev-tunnels/reveal-server', 'POST', { password }),
+  saveTunnelProject: (draft: TunnelDraft) => request<TunnelStatus>('/dev-tunnels/save-project', 'POST', draft),
+  tunnelProjectAction: (action: 'delete-project' | 'open' | 'close' | 'probe', id: string) => request<TunnelStatus>(`/dev-tunnels/${action}`, 'POST', { id }),
+  tunnelAction: (action: 'enable' | 'disable' | 'cert-generate') => request<TunnelStatus>(`/dev-tunnels/${action}`, 'POST', {}),
+  exportTunnelCertificate: async () => {
+    if (!canExportCertificate(window.isSecureContext, window.location)) throw new Error('请在受信任的 HTTPS 或本机页面导出。')
+    return request<TunnelBundle>('/dev-tunnels/cert-export', 'POST', { confirm: true })
+  },
   /** 查询宿主期望、发布与 LAN 例外状态。@returns 端口状态快照。 */
   ports: () => request<PortsStatus>('/ports'),
   /** 明确确认后请求宿主应用其计算的端口集合。@param input 版本与确认信息。@returns 后台接受结果。 */

@@ -42,6 +42,7 @@ type App struct {
 	closed         bool
 	shutdownErr    error
 	updates        *updateManager
+	devTunnels     *tunnelManager
 	onlineUpdates  *onlineUpdateProxy
 	hostNetworking bool
 	firewallRetry  *time.Timer // Protected by mu; at most one pending filesystem retry.
@@ -50,6 +51,11 @@ type App struct {
 
 // newApp loads and validates durable configuration before starting any mapping listener.
 func newApp(store *Store, password, apiAddr, webDir string, maxConnections int) (*App, error) {
+	return newAppWithTunnelIPC(store, password, apiAddr, webDir, maxConnections, unixTunnelIPC(tunnelSocket))
+}
+
+// newAppWithTunnelIPC injects the local control transport; tests never contact the operator's runner.
+func newAppWithTunnelIPC(store *Store, password, apiAddr, webDir string, maxConnections int, ipc tunnelIPC) (*App, error) {
 	hostNetworking := os.Getenv("RELAY_NETWORK_MODE") == "host"
 	if hostNetworking {
 		// A crashed process can leave a valid but stale snapshot. Revoke it even when
@@ -101,6 +107,7 @@ func newApp(store *Store, password, apiAddr, webDir string, maxConnections int) 
 		app.Close()
 		return nil, err
 	}
+	app.devTunnels = newTunnelManager(store.directory, ipc, 3*time.Second)
 	app.startConnectivity()
 	return app, nil
 }
@@ -188,6 +195,9 @@ func (app *App) shutdown() error {
 	}
 	err := app.shutdownErr
 	app.mu.Unlock()
+	if app.devTunnels != nil {
+		app.devTunnels.close()
+	}
 	if app.redis != nil {
 		app.redis.close()
 	}
@@ -277,6 +287,10 @@ func (app *App) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		app.auth.mu.Unlock()
 		setSessionCookie(writer, request, "", -1)
 		writeJSON(writer, 200, map[string]bool{"ok": true})
+		return
+	}
+	if path == "/api/dev-tunnels" || strings.HasPrefix(path, "/api/dev-tunnels/") {
+		app.handleDevTunnels(writer, request)
 		return
 	}
 	if path == "/api/ports" || strings.HasPrefix(path, "/api/ports/") {

@@ -104,10 +104,15 @@ func (auth *Auth) current(request *http.Request) (session, bool) {
 	return value, true
 }
 
+// verifyPassword compares the administrator password in constant time without creating a session.
+func (auth *Auth) verifyPassword(password string) bool {
+	digest := sha256.Sum256([]byte(password))
+	return subtle.ConstantTimeCompare(digest[:], auth.password[:]) == 1
+}
+
 // login verifies a constant-length hash in constant time and rotates the caller's session.
 func (auth *Auth) login(writer http.ResponseWriter, request *http.Request, password string) (string, error) {
-	digest := sha256.Sum256([]byte(password))
-	if subtle.ConstantTimeCompare(digest[:], auth.password[:]) != 1 {
+	if !auth.verifyPassword(password) {
 		return "", errors.New("invalid password")
 	}
 	token, err := randomToken()

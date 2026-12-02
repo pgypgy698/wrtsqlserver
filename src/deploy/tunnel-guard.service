@@ -1,0 +1,13 @@
+[Unit]
+Description=Restore deny-only rules for the dedicated DB relay tunnel bridge
+After=nftables.service ufw.service
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/db-relay-tunnel-host.py boot-deny
+# No stop action: never tear down the guard on stop or shutdown.
+
+[Install]
+WantedBy=multi-user.target

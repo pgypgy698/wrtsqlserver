@@ -1,0 +1,51 @@
+# Standalone project. Never pass as an override to the managed relay deployment.
+name: db-relay-tunnels
+services:
+  tunnel-runner:
+    # Supply an approved, already-loaded immutable image ID. Never build/pull on startup.
+    image: "${TUNNEL_IMAGE:?approved local runner image ID required}"
+    pull_policy: never
+    restart: "no"
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 96m
+    ulimits:
+      core: 0
+    logging:
+      driver: none
+    dns: [127.0.0.1]
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: "1"
+      net.ipv6.conf.default.disable_ipv6: "1"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=4m,mode=0700,uid=10001,gid=10001
+    volumes:
+      - type: bind
+        source: ./data/updater/run/dev-tunnel
+        target: /run/dev-tunnel
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /run/db-relay-dev-tunnel-policy
+        target: /policy
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      private:
+        ipv4_address: 172.31.254.2
+networks:
+  private:
+    name: db-relay-tunnels-v1
+    driver: bridge
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: br-dbtun-v1
+      com.docker.network.bridge.enable_icc: "false"
+    ipam:
+      config:
+        - subnet: 172.31.254.0/30
+          gateway: 172.31.254.1

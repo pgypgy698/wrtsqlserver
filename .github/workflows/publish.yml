@@ -85,7 +85,7 @@ jobs:
           mkdir -p release
           tar -czf "release/db-relay-deploy-$VERSION.tar.gz" -C src/deploy common.sh ports-common.sh lan-rules.sh legacy-lan-validate.awk lan-manage.sh lan-restore.sh updater-service.sh redis-init.sh relay-init.sh relay-update.sh updater-preflight.sh updater-start.sh redis.conf deploy-stat relay-updater
           # Keep the legacy OpenWrt bundle unchanged; Ubuntu gets explicit portable helpers.
-          tar --owner=0 --group=0 --numeric-owner -czf "release/db-relay-ubuntu-$VERSION.tar.gz" -C src/deploy relay-updater ubuntu-install.py ubuntu-update.py ubuntu-firewall.py install-ubuntu-firewall.sh db-relay-firewall.service db-relay-firewall.path db-relay-firewall.timer -C .. compose.ubuntu.yaml
+          tar --owner=0 --group=0 --numeric-owner -czf "release/db-relay-ubuntu-$VERSION.tar.gz" -C src/deploy relay-updater ubuntu-install.py ubuntu-update.py ubuntu-fresh.py ubuntu-firewall.py install-ubuntu-firewall.sh db-relay-firewall.service db-relay-firewall.path db-relay-firewall.timer -C .. compose.ubuntu.yaml
           (cd release && sha256sum "db-relay-deploy-$VERSION.tar.gz" "db-relay-ubuntu-$VERSION.tar.gz" > SHA256SUMS)
           # Fail before publication if the Ubuntu updater or install/recovery helper is missing.
           tar -tzf "release/db-relay-ubuntu-$VERSION.tar.gz"
@@ -168,7 +168,11 @@ jobs:
           # Keep the four-field discovery schema compatible with deployed OpenWrt updaters.
           # Ubuntu verifies portable-v1 on the pulled immutable image, not an untrusted manifest flag.
           jq -n --arg version "$VERSION" --arg image "$IMAGE" --arg digest "$DIGEST" '{version:$version,image:$image,digest:$digest,platform:"linux/amd64"}' > release/relay-release.json
-          (cd release && sha256sum IMAGE.txt relay-release.json >> SHA256SUMS)
+          # Bind the standalone bootstrap to this exact tarball and OCI digest, not mutable latest assets.
+          bundle_sha=$(sha256sum "release/db-relay-ubuntu-$VERSION.tar.gz" | cut -d' ' -f1)
+          sed -e "s/@RELEASE_VERSION@/$VERSION/" -e "s/@BUNDLE_SHA256@/$bundle_sha/" -e "s/@IMAGE_DIGEST@/$DIGEST/" src/deploy/setup-ubuntu.py > release/setup-ubuntu.py
+          python3 -c "import ast, pathlib; ast.parse(pathlib.Path('release/setup-ubuntu.py').read_text())"
+          (cd release && sha256sum IMAGE.txt relay-release.json setup-ubuntu.py >> SHA256SUMS)
           printf 'Image: `%s:%s`\n\nDigest: `%s`\n\nRuntime: `portable-v1` (Ubuntu and OpenWrt). Download the matching host deployment artifact and verify SHA256SUMS. No host deployment was performed.\n' "$IMAGE" "$VERSION" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
@@ -185,7 +189,7 @@ jobs:
         run: |
           set -eu
           # Publish only after the image and all attachments are ready. Drafts are never offered by the updater.
-          gh release create "v$VERSION" --target "$COMMIT" --title "v$VERSION" --draft --notes 'Ubuntu 映射启停、改端口或改白名单后可自动同步局域网 UFW 放行规则，保留手工规则。后台在线升级仅更新 db-relay 镜像，不重建 Redis。首次启用防火墙联动：升级后下载同版 db-relay-ubuntu 部署包，核对 SHA256SUMS，在 root 管理的解压目录执行 sudo sh install-ubuntu-firewall.sh。' release/relay-release.json release/IMAGE.txt release/SHA256SUMS "release/db-relay-deploy-$VERSION.tar.gz" "release/db-relay-ubuntu-$VERSION.tar.gz"
+          gh release create "v$VERSION" --target "$COMMIT" --title "v$VERSION" --draft --notes 'Ubuntu 映射启停、改端口或改白名单后可自动同步局域网 UFW 放行规则，保留手工规则。后台在线升级仅更新 db-relay 镜像，不重建 Redis。首次安装或修复 Ubuntu 宿主组件请使用本发行版的 setup-ubuntu.py，入口自动校验并安装匹配的部署包。' release/setup-ubuntu.py release/relay-release.json release/IMAGE.txt release/SHA256SUMS "release/db-relay-deploy-$VERSION.tar.gz" "release/db-relay-ubuntu-$VERSION.tar.gz"
           gh release edit "v$VERSION" --draft=false --latest
       - name: Publish latest convenience alias
         env:

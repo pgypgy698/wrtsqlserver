@@ -1,0 +1,36 @@
+# syntax=docker/dockerfile:1
+# Build from src/ on a separate approved build machine. Only explicit Go sources enter images.
+FROM golang:1.26-alpine AS frp
+ENV GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOPRIVATE="" GONOSUMDB=""
+# A clean Go module cache verifies the pinned tag + dependencies against the signed
+# public checksum log. No 'latest', downloaded executable or unverified release tar.
+RUN go mod download -json github.com/fatedier/frp@v0.65.0 >/tmp/frp-download.json \
+ && test -d "$(go env GOMODCACHE)/github.com/fatedier/frp@v0.65.0" \
+ && cd "$(go env GOMODCACHE)/github.com/fatedier/frp@v0.65.0" \
+ && CGO_ENABLED=0 go build -mod=readonly -trimpath -o /out/frpc ./cmd/frpc \
+ && test "$(/out/frpc --version)" = '0.65.0' \
+ && go mod verify
+
+# Optional fixture-only target. Never included in the production image.
+FROM frp AS fixture-build
+RUN cd "$(go env GOMODCACHE)/github.com/fatedier/frp@v0.65.0" \
+ && CGO_ENABLED=0 go build -mod=readonly -trimpath -o /out/frps ./cmd/frps \
+ && test "$(/out/frps --version)" = '0.65.0'
+FROM scratch AS fixture-frps
+COPY --from=fixture-build /out/frps /usr/local/bin/frps
+USER 10001:10001
+ENTRYPOINT ["/usr/local/bin/frps"]
+
+FROM golang:1.26-alpine AS runner
+WORKDIR /backend
+COPY backend/go.mod ./
+COPY backend/internal/devtunnel/ ./internal/devtunnel/
+COPY backend/cmd/tunnel-runner/ ./cmd/tunnel-runner/
+RUN --network=none CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags='-s -w' -o /out/tunnel-runner ./cmd/tunnel-runner
+
+FROM scratch AS production
+LABEL io.db-relay.tunnels="runner-v1" io.db-relay.frpc.version="0.65.0"
+COPY --from=frp /out/frpc /usr/local/bin/frpc
+COPY --from=runner /out/tunnel-runner /usr/local/bin/tunnel-runner
+USER 10001:10001
+ENTRYPOINT ["/usr/local/bin/tunnel-runner"]
