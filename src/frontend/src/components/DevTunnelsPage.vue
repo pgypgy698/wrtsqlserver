@@ -175,7 +175,9 @@ async function serviceAction(action: 'enable' | 'disable' | 'cert-generate' | 'c
       <el-alert v-if="validation || operationError || readError" :title="validation || operationError || readError" type="error" :closable="false" show-icon />
       <el-form class="tunnel-fields" label-position="top" :disabled="!!busy" @submit.prevent="save">
         <template v-if="dialog === 'server'">
-          <el-form-item label="服务器地址"><el-input v-model="server" :placeholder="status?.serverSet ? '留空保留当前地址' : '域名或地址及端口，可稍后配置'" /></el-form-item>
+          <el-form-item label="服务器地址"><el-input v-model="server" :placeholder="status?.serverSet ? '留空保留当前地址' : 'IPv4:端口，例如 203.0.113.10:17001'" />
+            <div class="field-help">换 VPS 时只改这里的 IP；主机策略用 <code>*:端口</code> 放行后不必再 SSH。</div>
+          </el-form-item>
           <el-form-item label="访问令牌"><el-input v-model="token" type="password" autocomplete="new-password" :placeholder="status?.tokenSet ? '留空保留当前令牌' : '可稍后配置'" /></el-form-item>
         </template>
         <template v-else-if="dialog === 'project'">

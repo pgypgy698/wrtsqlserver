@@ -61,25 +61,49 @@ def unique(pairs):
     return dict(pairs)
 
 
+def parse_port(text, label):
+    need(type(text) == str and re.fullmatch(r'[1-9][0-9]{0,4}', text), label + ' port required')
+    port = int(text)
+    need(port <= 65535 and port not in (6379, 16379, 18080), 'reserved address/service')
+    return port
+
+
 def endpoints(raw):
+    """Exact IPv4 peers for nft/routes. Wildcard server (*:port) is returned via policy_spec."""
+    peers, _, _ = policy_spec(raw)
+    return peers
+
+
+def policy_spec(raw):
     need(len(raw) <= 65536, 'oversized policy')
     row = json.loads(raw, object_pairs_hook=unique)
     need(type(row) == dict and set(row) == {'server', 'targets'} and type(row['targets']) == list
          and 1 <= len(row['targets']) <= 64, 'invalid policy schema')
     need(type(row['server']) is str, 'explicit server string required')
     lan_only = row['server'] == ''
+    any_public_port = None
     private = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
     result = []
-    for text in (row['targets'] if lan_only else [row['server'], *row['targets']]):
+    if not lan_only:
+        if re.fullmatch(r'\*:[1-9][0-9]{0,4}', row['server']):
+            any_public_port = parse_port(row['server'].split(':', 1)[1], 'wildcard server')
+        else:
+            need(re.fullmatch(r'[0-9.]+:[1-9][0-9]{0,4}', row['server']), 'literal IPv4:port required')
+            host, port_text = row['server'].split(':', 1)
+            ip, port = ipaddress.IPv4Address(host), parse_port(port_text, 'server')
+            need(not any(ip in net for net in RESERVED) and ip not in ipaddress.ip_network(CIDR),
+                 'reserved address/service')
+            result.append((host, port))
+    for text in row['targets']:
         need(type(text) == str and re.fullmatch(r'[0-9.]+:[1-9][0-9]{0,4}', text), 'literal IPv4:port required')
-        host, port = text.split(':')
-        ip, port = ipaddress.IPv4Address(host), int(port)
-        need(not any(ip in net for net in RESERVED) and ip not in ipaddress.ip_network(CIDR)
-             and port <= 65535 and port not in (6379, 16379, 18080), 'reserved address/service')
+        host, port_text = text.split(':', 1)
+        ip, port = ipaddress.IPv4Address(host), parse_port(port_text, 'target')
+        need(not any(ip in net for net in RESERVED) and ip not in ipaddress.ip_network(CIDR),
+             'reserved address/service')
         need(not lan_only or any(ip in net for net in private), 'local-only target must be RFC1918')
         need((host, port) not in result, 'duplicate endpoint')
         result.append((host, port))
-    return result
+    return result, lan_only, any_public_port
 
 
 def field(kind, **kw):
@@ -90,7 +114,7 @@ def eq(left, right, op='=='):
     return field('match', op=op, left=left, right=right)
 
 
-def rules(peers, interfaces):
+def rules(peers, interfaces, any_public_port=None):
     # Independent inet base chains: an ACCEPT in any earlier host chain cannot bypass our DROP;
     # RETURN from our own base chain still subjects approved traffic to normal host policy.
     common = dict(family='inet', table=TABLE)
@@ -114,6 +138,16 @@ def rules(peers, interfaces):
                         eq(field('ct', key='direction'), 'original')], 'return')
         add('forward', [egress, eq(field('meta', key='iifname'), interfaces[host]),
                         eq(ip('daddr'), RUNNER), eq(ip('saddr'), host), eq(tcp('sport'), port),
+                        eq(field('ct', key='direction'), 'reply'), eq(field('ct', key='state'), 'established', 'in')], 'return')
+    if any_public_port is not None:
+        # *:port — pin only egress iface + frps port; admin UI chooses the concrete VPS IPv4.
+        need('*' in interfaces, 'wildcard egress interface required')
+        dev = interfaces['*']
+        add('forward', [ingress, eq(field('meta', key='oifname'), dev),
+                        eq(ip('saddr'), RUNNER), eq(tcp('dport'), any_public_port),
+                        eq(field('ct', key='direction'), 'original')], 'return')
+        add('forward', [egress, eq(field('meta', key='iifname'), dev),
+                        eq(ip('daddr'), RUNNER), eq(tcp('sport'), any_public_port),
                         eq(field('ct', key='direction'), 'reply'), eq(field('ct', key='state'), 'established', 'in')], 'return')
     for interface in (ingress, egress):
         add('forward', [interface], 'drop')  # Includes IPv6, DNS/UDP and every unrelated established flow.
@@ -292,7 +326,7 @@ def preflight(project, version, relay_image):
     return run_dir
 
 
-def routes(peers, local_only=False):
+def routes(peers, local_only=False, any_public_port=None):
     # No policy-selected Docker destinations, host addresses, virtual interfaces or host Redis ports.
     nets = []
     for nid in run(DOCKER + ['network', 'ls', '-q', '--no-trunc']).split():
@@ -314,6 +348,18 @@ def routes(peers, local_only=False):
         need(re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', dev) and Path('/sys/class/net', dev, 'device').exists(),
              'require a directly routed physical egress interface')
         interfaces[host] = dev
+    if any_public_port is not None:
+        need(not local_only, 'wildcard server incompatible with LAN-only')
+        # Probe the default public path; concrete VPS IPs share this egress iface.
+        result = json.loads(run([IP, '-j', '-4', 'route', 'get', '1.1.1.1', 'from', RUNNER, 'iif', BR]))
+        need(len(result) == 1 and result[0].get('type', 'unicast') == 'unicast' and
+             'local' not in result[0].get('flags', []), 'non-unicast or host-local destination')
+        need(any(k in result[0] for k in ('gateway', 'via', 'encap', 'nhid')),
+             'wildcard server requires a gateway egress path')
+        dev = result[0].get('dev', '')
+        need(re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', dev) and Path('/sys/class/net', dev, 'device').exists(),
+             'require a directly routed physical egress interface')
+        interfaces['*'] = dev
     # Flowtable offload can bypass subsequent FORWARD checks. Refuse any configured flowtable.
     flow = json.loads(run([NFT, '-j', '-s', 'list', 'ruleset']))['nftables']
     need(not any('flowtable' in o for o in flow), 'flowtable offload unsupported')
@@ -328,9 +374,12 @@ def runner(project, image, live):
     fmt = '|'.join(['{{.Image}}', label('io.db-relay.tunnels'), label('io.db-relay.frpc.version'),
                     '{{.State.Status}}', '{{.Config.User}}',
                     '{{.HostConfig.ReadonlyRootfs}}', '{{.HostConfig.Privileged}}', '{{.HostConfig.RestartPolicy.Name}}',
-                    '{{len .HostConfig.PortBindings}}', '{{len .HostConfig.CapAdd}}', '{{json .HostConfig.CapDrop}}',
+                    '{{len .HostConfig.PortBindings}}',
+                    '{{if .HostConfig.CapAdd}}{{len .HostConfig.CapAdd}}{{else}}0{{end}}', '{{json .HostConfig.CapDrop}}',
                     '{{json .HostConfig.SecurityOpt}}', '{{len .NetworkSettings.Networks}}', '{{.HostConfig.NetworkMode}}',
-                    '{{.Path}}', '{{len .Args}}', '{{len .HostConfig.Devices}}', '{{len .HostConfig.DeviceRequests}}',
+                    '{{.Path}}', '{{len .Args}}',
+                    '{{if .HostConfig.Devices}}{{len .HostConfig.Devices}}{{else}}0{{end}}',
+                    '{{if .HostConfig.DeviceRequests}}{{len .HostConfig.DeviceRequests}}{{else}}0{{end}}',
                     '{{index .HostConfig.Sysctls "net.ipv6.conf.all.disable_ipv6"}}',
                     '{{index .HostConfig.Sysctls "net.ipv6.conf.default.disable_ipv6"}}', '{{json .HostConfig.Dns}}'])
     meta = inspect(rid, fmt).split('|')
@@ -483,9 +532,10 @@ def verify_action(a, action, previous=None):
     if a.policy_sha256 is not None:
         need(re.fullmatch('[0-9a-f]{64}', a.policy_sha256) and hashlib.sha256(raw).hexdigest() == a.policy_sha256,
              'approved policy bytes changed')
-    peers = endpoints(raw)
+    peers, lan_only, any_public_port = policy_spec(raw)
     runner(a.project, a.runner_image, action in ('renew', 'check', 'maintain'))
-    expected = rules(peers, routes(peers, local_only=json.loads(raw)['server'] == ''))
+    expected = rules(peers, routes(peers, local_only=lan_only, any_public_port=any_public_port),
+                     any_public_port=any_public_port)
     if action == 'install':
         replace_owned(guard(), expected)
     elif action == 'remove':

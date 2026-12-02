@@ -10,6 +10,8 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -134,7 +136,7 @@ func (s policyStore) load(now time.Time) (policy, int64, error) {
 		return policy{}, 0, errPolicy
 	}
 	p = policy{Server: *wire.Server, Targets: wire.Targets}
-	if (p.Server != "" && !validEndpoint(p.Server, s.allowLoopback)) || len(p.Targets) == 0 || len(p.Targets) > 256 {
+	if (p.Server != "" && !validServerSpec(p.Server, s.allowLoopback)) || len(p.Targets) == 0 || len(p.Targets) > 256 {
 		return policy{}, 0, errPolicy
 	}
 	seen := map[string]bool{}
@@ -151,8 +153,25 @@ func (s policyStore) load(now time.Time) (policy, int64, error) {
 	}
 	return p, v.ExpiresAt, nil
 }
+
+// validServerSpec accepts a pinned IPv4:port or "*:port" (any public IPv4 on that port).
+func validServerSpec(s string, testLoopback bool) bool {
+	if strings.HasPrefix(s, "*:") {
+		port, e := strconv.Atoi(s[2:])
+		return e == nil && port >= 1 && port <= 65535 && port != 6379 && port != 16379 && port != 18080 && s == "*:"+strconv.Itoa(port)
+	}
+	return validEndpoint(s, testLoopback)
+}
+
 func (p policy) permits(server, target string) bool {
-	return server != "" && server == p.Server && p.permitsTarget(target)
+	if server == "" || !p.permitsTarget(target) {
+		return false
+	}
+	if strings.HasPrefix(p.Server, "*:") {
+		ap, e := netip.ParseAddrPort(server)
+		return e == nil && validEndpoint(server, false) && "*:"+strconv.Itoa(int(ap.Port())) == p.Server
+	}
+	return server == p.Server
 }
 func (p policy) permitsTarget(target string) bool {
 	for _, t := range p.Targets {

@@ -48,9 +48,14 @@ install -d -o root -g root -m 0755 /run/db-relay-dev-tunnel-policy
 {"server":"","targets":["10.31.1.3:8000"]}
 ```
 
-默认选上面的**仅 LAN 探测**：`server` 必须显式为空串（不能省略/null），只给精确批准的 RFC1918、物理接口直连且无网关的目标放行，不生成 VPS/frps 许可。产品中保存测试项目草稿，保持总开关关闭、server/token/证书/域名留空，点击「探测」：仅由 runner 对选中目标建立一次 TCP 连接，无需 frps、不发送 HTTP 或发布域名；不获准或 proof 失效时拒绝。需要发布真实隧道时必须另行批准非空 `server` 的精确端点、停止 runner 后重新配置，例如 `{"server":"10.31.1.2:7000","targets":["10.31.1.3:8000"]}`。
+默认选上面的**仅 LAN 探测**：`server` 必须显式为空串（不能省略/null），只给精确批准的 RFC1918、物理接口直连且无网关的目标放行，不生成 VPS/frps 许可。产品中保存测试项目草稿，保持总开关关闭、server/token/证书/域名留空，点击「探测」：仅由 runner 对选中目标建立一次 TCP 连接，无需 frps、不发送 HTTP 或发布域名；不获准或 proof 失效时拒绝。
 
-仅列特定 frps、业务 HTTP 测试服务，不能是回环、主机别名、Docker 网段、网关、Redis/管理端口、代理或可继续任意转发的服务；主机 Redis 的地址、Docker 容器和 DNAT 别名不能靠改应用配置放行。三层/四层策略不能证明外部主机上究竟运行哪种应用；端点所有者须确认其用途。frps 端须启用 token 与 TLS，服务器证书 SAN 应满足 runner 验证名 `relay.internal`，CA/令牌仅通过产品渠道设置，不写主机 policy、Compose、环境变量或命令行。不要手工创建 `verified.json`。
+需要发布真实隧道时，主机 `server` 有两种批准方式（改完后都要停 runner → `install` → 启动 → `renew`）：
+
+1. **端口通配（推荐换 VPS）**：`{"server":"*:17001","targets":["10.31.1.3:8000"]}`。主机只放行公网出口上的该 TCP 端口；具体 VPS IPv4 只在产品「隧道服务器设置」里改，换 IP **不必**再改主机 policy。
+2. **钉死地址**：`{"server":"10.31.1.2:7000","targets":["10.31.1.3:8000"]}`。后台填写的 server 必须与此完全一致。
+
+仅列批准的 frps 端口/地址与业务 HTTP 测试服务，不能是回环、主机别名、Docker 网段、网关、Redis/管理端口、代理或可继续任意转发的服务；主机 Redis 的地址、Docker 容器和 DNAT 别名不能靠改应用配置放行。三层/四层策略不能证明外部主机上究竟运行哪种应用；端点所有者须确认其用途。frps 端须启用 token 与 TLS，服务器证书 SAN 应满足 runner 验证名 `relay.internal`，CA/令牌仅通过产品渠道设置，不写主机 policy、Compose、环境变量或命令行。不要手工创建 `verified.json`。
 
 ## 3. 先创建停止的容器，先装规则，再启动，再签发短期证明
 

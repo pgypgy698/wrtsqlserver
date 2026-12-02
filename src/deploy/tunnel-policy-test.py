@@ -46,8 +46,15 @@ class Contract(unittest.TestCase):
         lan = b'{"server":"","targets":["10.31.1.3:8000"]}'
         self.assertEqual(h.endpoints(lan), PEERS[1:])
         self.assertNotIn('7000', h.program(h.rules(h.endpoints(lan), {'10.31.1.3':'eth1'})))
+        wild = b'{"server":"*:17001","targets":["10.31.1.3:8000"]}'
+        self.assertEqual(h.policy_spec(wild), ([('10.31.1.3', 8000)], False, 17001))
+        wild_prog = h.program(h.rules([('10.31.1.3', 8000)], {'10.31.1.3': 'eth1', '*': 'eth0'}, any_public_port=17001))
+        self.assertIn('tcp dport 17001', wild_prog)
+        self.assertIn('oifname "eth0"', wild_prog)
         for bad in [lan.replace(b'"server":"",', b''), lan.replace(b'"server":""', b'"server":null'),
-                    lan.replace(b'10.31.1.3', b'9.9.9.9'), lan.replace(b'8000', b'6379')]:
+                    lan.replace(b'10.31.1.3', b'9.9.9.9'), lan.replace(b'8000', b'6379'),
+                    b'{"server":"*:6379","targets":["10.31.1.3:8000"]}',
+                    b'{"server":"*:017001","targets":["10.31.1.3:8000"]}']:
             with self.assertRaises(ValueError):
                 h.endpoints(bad)
         for value in ('127.0.0.1:8000', '169.254.169.254:80', '172.31.254.1:22', '172.31.254.2:8000',
@@ -138,7 +145,7 @@ class Contract(unittest.TestCase):
             (root / 'policy.json').write_bytes(raw)
             for attr, value in [('POLICY',root), ('trusted',lambda p,*a:p), ('require_boot_guard',lambda:None),
                                 ('preflight',lambda *a:root), ('runner',lambda *a:None), ('run',lambda *a:'tmpfs'),
-                                ('routes',lambda peers, local_only: {'10.31.1.3':'eth1'} if local_only and peers==PEERS[1:] else {}),
+                                ('routes',lambda peers, local_only=False, any_public_port=None: {'10.31.1.3':'eth1'} if local_only and peers==PEERS[1:] and any_public_port is None else {}),
                                 ('current_rules',lambda:expected), ('reference',lambda r:r)]:
                 stack.enter_context(patch.object(h, attr, value))
             stack.enter_context(patch.object(h.os, 'geteuid', return_value=0))
