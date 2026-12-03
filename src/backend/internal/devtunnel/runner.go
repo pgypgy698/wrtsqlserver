@@ -260,9 +260,7 @@ func (r *runner) control(ctx context.Context, q Request) (Status, error) {
 		if !r.now().Before(r.until) {
 			return Status{}, errLease
 		}
-		if !r.enabled {
-			return Status{}, errDisabled
-		}
+		// No global arming switch: each project carries its own duration.
 		if !validCredentials(q) {
 			return Status{}, errInvalid
 		}

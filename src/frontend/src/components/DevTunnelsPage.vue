@@ -36,10 +36,10 @@ const configured = computed(() => !!status.value?.serverSet && status.value.toke
 const available = (row: TunnelProject) => !!status.value?.targets.includes(row.target)
 const canProbe = (row: TunnelProject) => !!(row.id && status.value?.runnerAvailable && status.value.isolated && available(row))
 const isClosed = (row: TunnelProject) => ['closed', 'expired'].includes(row.state)
-const canOpen = (row: TunnelProject) => canProbe(row) && !!status.value?.enabled && configured.value &&
-  Date.parse(status.value.certExpiresAt) > Date.now() && !!row.domain && isClosed(row)
+const canOpen = (row: TunnelProject) => canProbe(row) && configured.value &&
+  Date.parse(status.value!.certExpiresAt) > Date.now() && !!row.domain && isClosed(row)
 const canClose = (row: TunnelProject) => !!status.value?.runnerAvailable && !isClosed(row) && row.state !== 'closing'
-const canChangeServer = computed(() => !!status.value && !status.value.enabled &&
+const canChangeServer = computed(() => !!status.value &&
   (status.value.runnerAvailable ? status.value.projects.every(isClosed) : status.value.projects.length === 0))
 function expires(row: TunnelProject) {
   return Number.isFinite(row.expiresAt) && row.expiresAt > 0 ? new Date(row.expiresAt * 1000).toLocaleString() : '—'
@@ -107,9 +107,8 @@ async function projectAction(row: TunnelProject, action: 'open' | 'close' | 'del
   const ok = await submit(`${action}:${row.id}`, () => api.tunnelProjectAction(action, row.id))
   if (ok) ElMessage.success(action === 'probe' ? '目标 TCP 端口可达；未验证网站或公网入口' : action === 'delete-project' ? '项目已删除' : '隧道状态已更新')
 }
-async function serviceAction(action: 'enable' | 'disable' | 'cert-generate' | 'cert-export') {
+async function serviceAction(action: 'cert-generate' | 'cert-export') {
   if (blocked.value) return
-  if (action === 'enable' && !await confirm('启用隧道服务', '启用后仍需单独开启项目。')) return
   if (action === 'cert-generate' && !await confirm('生成证书', '这将生成一套新证书。如已有证书，远端需要同步更换。')) return
   if (action === 'cert-export' && (!secureExport || !await confirm('下载服务端证书', '文件含服务端私钥，请仅保存至受信任的位置。'))) return
   const ok = await submit(action, async () => {
@@ -136,11 +135,9 @@ async function serviceAction(action: 'enable' | 'disable' | 'cert-generate' | 'c
         <el-button link type="primary" :disabled="blocked || !canChangeServer" @click="settings">服务器设置</el-button>
         <el-button link type="primary" :disabled="blocked || !canChangeServer" @click="serviceAction('cert-generate')">生成证书</el-button>
         <el-tooltip :disabled="secureExport" content="需要受信任的 HTTPS 或本机页面"><span><el-button link type="primary" :disabled="blocked || !secureExport || !status?.certExpiresAt" @click="serviceAction('cert-export')">导出证书</el-button></span></el-tooltip>
-        <el-button v-if="status?.enabled" type="danger" plain :disabled="blocked" @click="serviceAction('disable')">停用全部隧道</el-button>
-        <el-button v-else :disabled="blocked || !configured || !status?.runnerAvailable || !status?.isolated" @click="serviceAction('enable')">启用服务</el-button>
       </div></div>
       <template v-if="status">
-        <p class="server-line">服务{{ !status.runnerAvailable ? '状态未知' : status.enabled ? '已启用' : '未启用' }} · 服务器：
+        <p class="server-line">服务器：
           <span class="server-value">{{ serverDisplay }}</span>
           <el-button v-if="status.serverSet" link type="primary" class="reveal-btn" :loading="revealBusy" :disabled="blocked" :aria-label="revealedServer ? '隐藏服务器地址' : '查看服务器地址'" @click="revealServer">
             <el-icon :size="16"><Hide v-if="revealedServer" /><View v-else /></el-icon>
@@ -170,7 +167,7 @@ async function serviceAction(action: 'enable' | 'disable' | 'cert-generate' | 'c
       </el-table>
       <div class="pagination"><el-pagination v-model:current-page="page" :page-size="10" :total="filtered.length" layout="total, prev, pager, next" /></div>
     </div>
-    <p class="field-help">仅测试运行器到目标端口的 TCP 连接；不检查网站健康或公网入口。关闭项目或停用全部隧道无需再次确认。</p>
+    <p class="field-help">仅测试运行器到目标端口的 TCP 连接；不检查网站健康或公网入口。关闭项目无需再次确认。</p>
     <el-dialog :model-value="!!dialog" :title="dialog === 'server' ? '隧道服务器设置' : draft.id ? '编辑项目' : '新增项目'" width="560px" :show-close="!busy" :close-on-click-modal="false" :close-on-press-escape="!busy" @update:model-value="!$event && dismiss()">
       <el-alert v-if="validation || operationError || readError" :title="validation || operationError || readError" type="error" :closable="false" show-icon />
       <el-form class="tunnel-fields" label-position="top" :disabled="!!busy" @submit.prevent="save">

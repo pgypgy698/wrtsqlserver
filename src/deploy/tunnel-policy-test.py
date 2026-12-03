@@ -167,6 +167,14 @@ class Contract(unittest.TestCase):
                  patch.object(h,'atomic_proof',wraps=h.atomic_proof) as issue:
                 invoke('maintain',True,extras); issue.assert_called_once_with(raw)
             self.assertFalse(proof.exists(), 'must revoke on window end')
+            invoke('renew',True)
+            with patch.object(h.signal, 'signal'), patch.object(h.signal, 'alarm'), \
+                 patch.object(h.time, 'sleep', side_effect=ValueError('maintenance stopped or check timed out')), \
+                 patch.object(h, 'proof_expiry', return_value=1), patch.object(h, 'verify_action') as verify:
+                with self.assertRaises(ValueError):
+                    invoke('maintain', True, ['--policy-sha256', digest, '--minutes', '0'])
+                verify.assert_called()
+            self.assertFalse(proof.exists(), 'standing stop must revoke proof')
             for kind in ['missing', 'stale', 'policy', 'baseline', 'rules']:
                 invoke('renew',True)
                 if kind=='missing': proof.unlink()

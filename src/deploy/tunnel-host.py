@@ -461,25 +461,34 @@ def proof_expiry(digest):
 
 
 def maintenance(a):
-    """Extend an existing unbroken approval; never bootstrap a proof or repair host rules."""
-    need(a.minutes is not None and 1 <= a.minutes <= 180 and re.fullmatch('[0-9a-f]{64}', a.policy_sha256 or ''),
-         'bounded maintenance duration and exact operator-approved policy digest required')
+    """Extend an existing unbroken approval; never bootstrap a proof or repair host rules.
+
+    --minutes 1..180: bounded window. --minutes 0: standing session until SIGTERM/stop
+    (or host reboot; /run proofs are volatile). Continuous nft/policy checks still apply.
+    """
+    need(a.minutes is not None and 0 <= a.minutes <= 180 and re.fullmatch('[0-9a-f]{64}', a.policy_sha256 or ''),
+         'maintenance duration (0=until stop, or 1–180) and exact operator-approved policy digest required')
     def interrupted(signum, frame):
         raise ValueError('maintenance stopped or check timed out')
     for sig in [signal.SIGTERM, signal.SIGALRM]:
         signal.signal(sig, interrupted)
-    deadline = time.monotonic() + 60 * a.minutes
+    standing = a.minutes == 0
+    deadline = None if standing else time.monotonic() + 60 * a.minutes
     digest = a.policy_sha256
     # Exclusive, nonblocking directory lock for the complete window. Manual stop before doing other mutations.
     with directory_lock():
         try:
-            print('Started proof maintenance for a bounded operator-approved window.', flush=True)
-            while time.monotonic() < deadline:
+            print('Started proof maintenance for a standing session (until stop).' if standing else
+                  'Started proof maintenance for a bounded operator-approved window.', flush=True)
+            while standing or time.monotonic() < deadline:
                 signal.alarm(15)
                 previous = proof_expiry(digest)
                 verify_action(a, 'maintain', previous)
                 signal.alarm(0)
-                time.sleep(min(8, max(0, deadline - time.monotonic())))
+                if standing:
+                    time.sleep(8)
+                else:
+                    time.sleep(min(8, max(0, deadline - time.monotonic())))
         finally:
             signal.alarm(0)
             (POLICY / 'verified.json').unlink(missing_ok=True)

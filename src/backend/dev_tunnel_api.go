@@ -262,8 +262,8 @@ func (m *tunnelManager) export(w http.ResponseWriter) {
 
 // generate does not rotate keys while a runner is active or its existing projects are unconfirmed.
 func (m *tunnelManager) generate(w http.ResponseWriter, c tunnelConfig, s devtunnel.Status, available bool) {
-	if !available && len(c.Projects) > 0 || available && (s.Enabled || !allTunnelProjectsClosed(s)) {
-		apiError(w, 409, "confirm all tunnels disabled before changing certificates")
+	if !available && len(c.Projects) > 0 || available && !allTunnelProjectsClosed(s) {
+		apiError(w, 409, "confirm all projects closed before changing certificates")
 		return
 	}
 	dir, err := m.certDir(true)
@@ -315,8 +315,8 @@ func tunnelIndex(c tunnelConfig, id string) int {
 func (m *tunnelManager) edit(w http.ResponseWriter, action string, in tunnelInput, c tunnelConfig, s devtunnel.Status, available bool) {
 	switch action {
 	case "save-server":
-		if !available && len(c.Projects) > 0 || available && (s.Enabled || !allTunnelProjectsClosed(s)) {
-			apiError(w, 409, "confirm all tunnels disabled before changing server")
+		if !available && len(c.Projects) > 0 || available && !allTunnelProjectsClosed(s) {
+			apiError(w, 409, "confirm all projects closed before changing server")
 			return
 		}
 		server := strings.TrimSpace(in.server.Server)
@@ -401,8 +401,8 @@ func (m *tunnelManager) openCA(c tunnelConfig) (string, bool) {
 	return ca, err == nil && ca != ""
 }
 
-// operate sends an approved target-only TCP probe even for a disabled draft. Opening additionally requires
-// enabled state, exact relay credentials, a domain and a closed project. Only the runner performs network I/O.
+// operate sends an approved target-only TCP probe even for a draft. Opening requires isolation,
+// exact relay credentials, a domain and a closed project — no global arming switch.
 func (m *tunnelManager) operate(ctx context.Context, w http.ResponseWriter, action, id string, c tunnelConfig, s devtunnel.Status, available bool) {
 	if !available {
 		apiError(w, 503, "tunnel runner unavailable; state unknown")
@@ -411,15 +411,16 @@ func (m *tunnelManager) operate(ctx context.Context, w http.ResponseWriter, acti
 	q := devtunnel.Request{Action: action}
 	switch action {
 	case "enable":
+		// Kept for older clients/tests; the UI no longer exposes a master switch.
 		if !s.Isolated {
 			apiError(w, 403, "runner isolation is not verified")
 			return
 		}
 		if _, ok := m.openCA(c); !ok {
-			apiError(w, 409, "server, token and certificate must be configured before enabling")
+			apiError(w, 409, "server, token and certificate must be configured before opening projects")
 			return
 		}
-		q.Server = c.Server // Allows runner policy to bind admission to the exact configured relay.
+		q.Server = c.Server
 	case "disable":
 	case "close", "open", "probe":
 		i := tunnelIndex(c, id)
@@ -439,10 +440,6 @@ func (m *tunnelManager) operate(ctx context.Context, w http.ResponseWriter, acti
 		q.Target = p.Target
 		if action == "probe" {
 			break
-		}
-		if !s.Enabled {
-			apiError(w, 403, "tunnels disabled")
-			return
 		}
 		if !tunnelDomain(p.Domain) || p.DurationMinutes < 1 || p.DurationMinutes > 1440 || !closedProject(s, true, id) {
 			apiError(w, 409, "project domain, duration or state is not ready")
@@ -479,7 +476,7 @@ func (m *tunnelManager) operate(ctx context.Context, w http.ResponseWriter, acti
 		apiError(w, 403, "runner did not confirm target approval")
 		return
 	}
-	if action == "enable" && (!s.Enabled || !s.Isolated) || action == "open" && (!s.Enabled || !s.Isolated || projectState(s, true, id).State != "open") {
+	if action == "enable" && (!s.Enabled || !s.Isolated) || action == "open" && (!s.Isolated || projectState(s, true, id).State != "open") {
 		apiError(w, 409, "runner did not confirm the requested state")
 		return
 	}

@@ -41,11 +41,11 @@ assert.deepEqual(await api.devTunnels(), snapshot); assert.deepEqual(await api.s
 assert.deepEqual(await api.revealTunnelServer('admin-pass'), { server: '192.0.2.1:7000' })
 const draft = state.projectDraft(row); assert.deepEqual(await api.saveTunnelProject(draft), snapshot)
 for (const action of ['open', 'close', 'probe', 'delete-project']) assert.deepEqual(await api.tunnelProjectAction(action, row.id), snapshot)
-for (const action of ['enable', 'disable', 'cert-generate']) assert.deepEqual(await api.tunnelAction(action), snapshot)
+assert.deepEqual(await api.tunnelAction('cert-generate'), snapshot)
 assert.deepEqual(await api.exportTunnelCertificate(), bundle)
 assert.equal(calls[0].method, 'GET')
-const actions = ['save-server', 'save-server', 'reveal-server', 'save-project', 'open', 'close', 'probe', 'delete-project', 'enable', 'disable', 'cert-generate', 'cert-export']
-const bodies = [{ server: '' }, { server: '192.0.2.1:7000', token: 'mock-token' }, { password: 'admin-pass' }, draft, ...Array(4).fill({ id: row.id }), {}, {}, {}, { confirm: true }]
+const actions = ['save-server', 'save-server', 'reveal-server', 'save-project', 'open', 'close', 'probe', 'delete-project', 'cert-generate', 'cert-export']
+const bodies = [{ server: '' }, { server: '192.0.2.1:7000', token: 'mock-token' }, { password: 'admin-pass' }, draft, ...Array(4).fill({ id: row.id }), {}, { confirm: true }]
 calls.forEach((call, i) => {
   assert.equal(call.credentials, 'same-origin'); assert.equal(call.mode, 'same-origin'); assert.equal(call.redirect, 'error'); assert.equal(call.cache, 'no-store')
   assert.equal(call.path, '/api/dev-tunnels' + (i ? `/${actions[i - 1]}` : ''))

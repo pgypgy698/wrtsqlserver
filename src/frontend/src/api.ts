@@ -117,7 +117,7 @@ export const api = {
   revealTunnelServer: (password: string) => request<{ server: string }>('/dev-tunnels/reveal-server', 'POST', { password }),
   saveTunnelProject: (draft: TunnelDraft) => request<TunnelStatus>('/dev-tunnels/save-project', 'POST', draft),
   tunnelProjectAction: (action: 'delete-project' | 'open' | 'close' | 'probe', id: string) => request<TunnelStatus>(`/dev-tunnels/${action}`, 'POST', { id }),
-  tunnelAction: (action: 'enable' | 'disable' | 'cert-generate') => request<TunnelStatus>(`/dev-tunnels/${action}`, 'POST', {}),
+  tunnelAction: (action: 'cert-generate') => request<TunnelStatus>(`/dev-tunnels/${action}`, 'POST', {}),
   exportTunnelCertificate: async () => {
     if (!canExportCertificate(window.isSecureContext, window.location)) throw new Error('请在受信任的 HTTPS 或本机页面导出。')
     return request<TunnelBundle>('/dev-tunnels/cert-export', 'POST', { confirm: true })

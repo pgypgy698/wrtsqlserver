@@ -77,30 +77,33 @@ args+=(--runner-image "$TUNNEL_IMAGE")
 
 每次 `check`（不发布/撤销 proof）、`renew` 都在临时隔离的 netns 用本机 `nft` 和内核编译预期原生规则，读取 `nft -j -y -p list table …` 的 JSON，与主机实时表逐对象核对；只忽略 handle 和 metainfo，不忽略规则顺序或接受从主机拷贝的“参考指纹”。netns 不可用即拒绝。`nft --check -f -` 后以单个 `nft -f -` 事务更新专表。每次 `renew` 重新检查实际表内容与**顺序**、容器与镜像身份、网络、路由、无流卸载以及网络命名空间的 IPv6 实际状态等，然后原子发布 `{"sha256":"<policy.json原始字节的SHA256>","expiresAt":<当前Unix秒+30>}`。这是短租约，不是永久证明。仅做一次核对可以手动 `renew`；30/60/120 分钟 GUI 使用场景**不需要开终端循环**。
 
-### 可选：一次批准一个维护窗口（不注册开机服务）
+### 可选：一次批准维护会话（不注册开机服务）
 
-运维先确认本次 `policy.json` 和两项镜像 ID 的审批记录。设置 `APPROVED_SHA256` 为**已审批的策略原始文件摘要**（64 位小写 hex），`WINDOW_MINUTES` 为本次允许的最长时间（1–180；例如 GUI 需 120 分钟，可批准含操作准备时间的 125 分钟）。不要把当前未审核文件的即时摘要当成批准值。下列命令只启动本次 transient systemd 服务，无永久 unit/timer、无 `enable`。**仅在有授权隔离 Linux VM 完成演练后供运维手动使用；没 VM 就不部署。**
+运维先确认本次 `policy.json` 和两项镜像 ID 的审批记录。设置 `APPROVED_SHA256` 为**已审批的策略原始文件摘要**（64 位小写 hex）。`--minutes`：`1–180` 限时；**`0` 常驻**（挂到 `systemctl stop` 或主机重启）。不要把当前未审核文件的即时摘要当成批准值。下列命令只启动本次 transient systemd 服务，无永久 unit/timer、无 `enable`。**仅在有授权隔离 Linux VM 完成演练后供运维手动使用；没 VM 就不部署。**
+
+家用/局域网面板推荐常驻：开机或升级后 SSH **一次**，不必每两小时续。
 
 ```bash
-WINDOW_MINUTES=125
+APPROVED_SHA256=$(sha256sum /run/db-relay-dev-tunnel-policy/policy.json | awk '{print $1}')
 # args 已包含 --project、--relay-version、--relay-image、--runner-image
 "${check[@]}" renew "${args[@]}" --policy-sha256 "$APPROVED_SHA256" --approve &&
-systemd-run --unit=db-relay-tunnel-proof --description='Operator-approved DB relay proof window' \
-  --property=Type=exec --property=Restart=no --property=RuntimeMaxSec="${WINDOW_MINUTES}min" \
+systemctl reset-failed db-relay-tunnel-proof.service 2>/dev/null || true
+systemd-run --unit=db-relay-tunnel-proof --description='Operator-approved DB relay standing proof' \
+  --property=Type=exec --property=Restart=no \
   --property=TimeoutStopSec=5s --property=KillMode=control-group --property=NoNewPrivileges=yes \
   --property=StandardOutput=journal --property=StandardError=journal -- \
   /usr/bin/python3 -I -B /usr/local/libexec/db-relay-tunnel-host.py maintain "${args[@]}" \
-  --policy-sha256 "$APPROVED_SHA256" --minutes "$WINDOW_MINUTES" --approve
+  --policy-sha256 "$APPROVED_SHA256" --minutes 0 --approve
 systemctl status db-relay-tunnel-proof.service --no-pager
 ```
 
-关闭 SSH/终端不会中断服务。它只延长**仍有效、摘要未变**的现有 proof，每轮重查实际规则、路由、版本、挂载和运行态；只做 `nft list`，对照首次显式 `renew` 完整比对成功后从独立参考规则生成的 root-owned `manual-baseline.json`（policy、规则程序、内核对象顺序三项摘要），不会在后台重新学习基线或执行 nft 写操作；不创建 policy、不修改主机防火墙、不发 runner 控制请求、不启用或重开项目。成功检查后间隔最多 8 秒再核对；单轮 15 秒超时。失配、超时、proof 丢失/过期、窗口结束或 `systemctl stop db-relay-tunnel-proof.service` 都结束本进程，不重试；正常结束/失败时移除 proof，SIGKILL 等最差按 30 秒到期。GUI 自身的到期时间独立，续证明不会延长 GUI 租约。主机重启、重新安装、runner 或 relay 升级后均**没有自动恢复授权**；升级/重装前先停止维护服务。运行中目录锁阻止并行手工签发或更改规则。用 `journalctl -u db-relay-tunnel-proof.service -n 20 --no-pager` 查看开始、失败、终止记录；若同名 unit 留在 failed 状态，先查明原因、重新审批，再 `systemctl reset-failed db-relay-tunnel-proof.service`。不要用 `enable`、`Restart=always` 或无限期服务替代。
+关闭 SSH/终端不会中断服务。它只延长**仍有效、摘要未变**的现有 proof，每轮重查实际规则、路由、版本、挂载和运行态；只做 `nft list`，对照首次显式 `renew` 完整比对成功后从独立参考规则生成的 root-owned `manual-baseline.json`（policy、规则程序、内核对象顺序三项摘要），不会在后台重新学习基线或执行 nft 写操作；不创建 policy、不修改主机防火墙、不发 runner 控制请求、不重开项目。成功检查后间隔最多 8 秒再核对；单轮 15 秒超时。失配、超时、proof 丢失/过期、限时窗口结束或 `systemctl stop db-relay-tunnel-proof.service` 都结束本进程，不重试；正常结束/失败时移除 proof，SIGKILL 等最差按 30 秒到期。主机重启、重新安装、runner 或 relay 升级后均**没有自动恢复授权**；升级/重装前先停止维护服务。运行中目录锁阻止并行手工签发或更改规则。用 `journalctl -u db-relay-tunnel-proof.service -n 20 --no-pager` 查看开始、失败、终止记录；若同名 unit 留在 failed 状态，先查明原因、重新审批，再 `systemctl reset-failed db-relay-tunnel-proof.service`。不要用 `enable`、`Restart=always` 替代人工批准的常驻会话。
 
 实际维持时间受每次检查耗时影响；租约不续则失效，runner 独立终止 frpc。失败检查撤销 proof（若 helper 被强杀或并发锁冲突，已有 proof 最晚到期）；如果有其他 root 进程主动重置整机防火墙或修改网络，定期核对不是同步拦截器，必须**先停 runner 并撤销 proof** 后做防火墙/路由/宿主机维护。禁止设置绕过 netfilter 的 XDP/eBPF、流卸载、桥接旁路或额外接口。停机/重启不恢复开放状态：`restart: no` 且 `/run` 中 proof 随重启消失。每次重启重新预检，重建运行期目录、重新确认表和部署，不保存授权。
 
 ## 4. 关闭、策略变更和回退
 
-1. 在应用内关闭全部项目并关闭总开关。若启用了临时维护服务，执行 `systemctl stop db-relay-tunnel-proof.service`，确认已停止、`/run/db-relay-dev-tunnel-policy/verified.json` 不存在或已过期；不要删除仍在运行的服务正在续签的文件。紧急情况可直接执行 `"${side[@]}" stop tunnel-runner`，即使 relay/updater 不健康也能执行。不要运行主项目的 `down`。
+1. 在应用内关闭全部项目。若启用了维护服务，执行 `systemctl stop db-relay-tunnel-proof.service`，确认已停止、`/run/db-relay-dev-tunnel-policy/verified.json` 不存在或已过期；不要删除仍在运行的服务正在续签的文件。紧急情况可直接执行 `"${side[@]}" stop tunnel-runner`，即使 relay/updater 不健康也能执行。不要运行主项目的 `down`。
 2. **先停 sidecar，再撤销放行项**：运行 `"${check[@]}" remove "${args[@]}" --approve`。保留原 policy 到此步结束；仅停止状态、专用网络无成员、表语义和顺序完全匹配，才把本工具表原子替换为仅拒绝的基线。不要关闭开机守卫。若检查失败，不删表，不操作其它规则，保留现场交给运维。
 3. `"${side[@]}" down` 只用于上述独立 `-p db-relay-tunnels -f compose.tunnels.yaml`；不带 `-v`，不清理其它容器/网络。由管理员核对后清理**专用** socket 子目录和 `/run` 中的无凭据策略目录，不删除 updater 父目录/控制 socket。改名单也必须先按前两步撤销旧规则，重建新策略；不是热放宽。
 4. 通常无需回退 relay；如其升级也需撤销，使用已批准的既有回退程序、旧镜像和一致性数据，保留原三项挂载、原管理标签、版本与 updater 契约，重新核对服务和活 socket。不要修改 `compose.ubuntu.yaml`、`active-compose.json` 或在线更新器来“兼容”sidecar。

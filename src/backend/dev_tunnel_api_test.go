@@ -277,7 +277,7 @@ func TestDevTunnelDisabledDraftProbe(t *testing.T) {
 	if v.Enabled || v.Server != "" || v.TokenSet || v.CertExpiresAt != "" || v.Projects[0].Domain != "" || v.Projects[0].State != "closed" {
 		t.Fatal("probe mutated the draft or required a relay")
 	}
-	tunnelPost(t, app, cookie, csrf, "open", id, 403)
+	tunnelPost(t, app, cookie, csrf, "open", id, 409)
 	f.mu.Lock()
 	f.s.Isolated = false
 	f.mu.Unlock()
