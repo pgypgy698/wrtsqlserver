@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +21,18 @@ import (
 
 const draftTarget = "192.168.50.2:8080"
 const tunnelTestBase = "/api/dev-tunnels"
+
+func TestRedactTunnelDisplay(t *testing.T) {
+	if got := redactTunnelDomain("ddns.njing.top"); got != "d**s.nj**g.top" {
+		t.Fatal(got)
+	}
+	if got := redactTunnelServer("106.14.168.217:17001"); got != "106.***.***.217:17001" {
+		t.Fatal(got)
+	}
+	if redactTunnelDomain("") != "" || redactTunnelServer("") != "" {
+		t.Fatal("empty inputs must stay empty")
+	}
+}
 
 type fakeTunnelIPC struct {
 	mu          sync.Mutex
@@ -185,18 +198,30 @@ func TestDevTunnelLegacyStorageAndAuth(t *testing.T) {
 func TestDevTunnelRunnerActionsAndRecovery(t *testing.T) {
 	app, f, cookie, csrf := tunnelTestApp(t)
 	none := struct{}{}
-	tunnelPost(t, app, cookie, csrf, "save-server", map[string]string{"server": "8.8.8.8:7000", "token": "test-fixture"}, 200)
+	v := tunnelPost(t, app, cookie, csrf, "save-server", map[string]string{"server": "8.8.8.8:7000", "token": "test-fixture"}, 200)
+	if v.Server != "8.***.***.8:7000" || strings.Contains(fmt.Sprint(v), "8.8.8.8:7000") {
+		t.Fatalf("server not redacted: %#v", v.Server)
+	}
 	tunnelPost(t, app, cookie, csrf, "cert-generate", none, 200)
 	p := tunnelProject{Name: "web", Target: "192.168.50.3:8080", Domain: "project.example", DurationMinutes: 30}
-	v := tunnelPost(t, app, cookie, csrf, "save-project", p, 200)
+	v = tunnelPost(t, app, cookie, csrf, "save-project", p, 200)
+	if v.Projects[0].Domain != "pr****t.example" || strings.Contains(fmt.Sprint(v.Projects[0]), "project.example") {
+		t.Fatalf("domain not redacted: %#v", v.Projects[0].Domain)
+	}
 	p.ID = v.Projects[0].ID
 	id := map[string]string{"id": p.ID}
 	tunnelPost(t, app, cookie, csrf, "open", id, 403)
 	tunnelPost(t, app, cookie, csrf, "enable", none, 200)
 	tunnelPost(t, app, cookie, csrf, "probe", id, 403)
 	tunnelPost(t, app, cookie, csrf, "open", id, 403)
+	// Empty domain on update must keep the stored plaintext domain for later opens.
+	keep := tunnelProject{ID: p.ID, Name: "web", Target: draftTarget, Domain: "", DurationMinutes: 30}
+	v = tunnelPost(t, app, cookie, csrf, "save-project", keep, 200)
+	if v.Projects[0].Domain != "pr****t.example" {
+		t.Fatal("empty domain cleared stored domain")
+	}
 	p.Target = draftTarget
-	tunnelPost(t, app, cookie, csrf, "save-project", p, 200)
+	p.Domain = "project.example"
 	tunnelPost(t, app, cookie, csrf, "probe", id, 200)
 	v = tunnelPost(t, app, cookie, csrf, "open", id, 200)
 	if v.Projects[0].ExpiresAt <= time.Now().Unix() || v.Projects[0].State != "open" {

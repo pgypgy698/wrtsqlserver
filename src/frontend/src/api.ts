@@ -114,7 +114,6 @@ export function canExportCertificate(secure: boolean, location: Pick<Location, '
 export const api = {
   devTunnels: () => request<TunnelStatus>('/dev-tunnels'),
   saveTunnelServer: (server: string, token?: string) => request<TunnelStatus>('/dev-tunnels/save-server', 'POST', { server, ...(token ? { token } : {}) }),
-  revealTunnelServer: (password: string) => request<{ server: string }>('/dev-tunnels/reveal-server', 'POST', { password }),
   saveTunnelProject: (draft: TunnelDraft) => request<TunnelStatus>('/dev-tunnels/save-project', 'POST', draft),
   tunnelProjectAction: (action: 'delete-project' | 'open' | 'close' | 'probe', id: string) => request<TunnelStatus>(`/dev-tunnels/${action}`, 'POST', { id }),
   tunnelAction: (action: 'cert-generate') => request<TunnelStatus>(`/dev-tunnels/${action}`, 'POST', {}),

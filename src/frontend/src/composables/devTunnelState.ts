@@ -27,8 +27,9 @@ export interface TunnelBundle { serverCert: string; serverKey: string; caCert: s
 
 export function projectDraft(row?: TunnelProject, copy = false): TunnelDraft {
   if (!row) return { name: '', domain: '', target: '', durationMinutes: 30 }
+  // Domain from status is display-redacted; never put it back into the save form.
   return { ...(copy ? {} : { id: row.id }), name: copy ? `${row.name} 副本` : row.name,
-    domain: copy ? '' : row.domain, target: row.target, durationMinutes: row.durationMinutes }
+    domain: '', target: row.target, durationMinutes: row.durationMinutes }
 }
 
 export function stateLabel(state: string): string {

@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Hide, View } from '@element-plus/icons-vue'
 import { api, canExportCertificate } from '../api'
 import { downloadCertificate, projectDraft, stateLabel, type TunnelProject } from '../composables/devTunnelState'
 import { useDevTunnels } from '../composables/useDevTunnels'
@@ -18,8 +17,6 @@ const draft = ref(projectDraft())
 const server = ref('')
 const token = ref('')
 const validation = ref('')
-const revealedServer = ref('')
-const revealBusy = ref(false)
 const secureExport = canExportCertificate(window.isSecureContext, window.location)
 const certificate = computed(() => {
   const value = status.value?.certExpiresAt
@@ -27,10 +24,10 @@ const certificate = computed(() => {
   const until = Date.parse(value)
   return Number.isFinite(until) ? `${new Date(until).toLocaleString()} 到期` : '到期时间未知'
 })
-const serverDisplay = computed(() => {
-  if (revealedServer.value) return revealedServer.value
-  if (status.value?.server) return status.value.server
-  return status.value?.serverSet ? '••••••••' : '未配置'
+const serverDisplay = computed(() => status.value?.server || (status.value?.serverSet ? '已配置' : '未配置'))
+const currentDomain = computed(() => {
+  if (!draft.value.id) return ''
+  return status.value?.projects.find(item => item.id === draft.value.id)?.domain || ''
 })
 const configured = computed(() => !!status.value?.serverSet && status.value.tokenSet)
 const available = (row: TunnelProject) => !!status.value?.targets.includes(row.target)
@@ -49,36 +46,16 @@ function edit(row?: TunnelProject, copy = false) {
   validation.value = ''; operationError.value = ''; dialog.value = 'project'
 }
 function settings() {
-  server.value = revealedServer.value || ''
+  server.value = ''
   token.value = ''; validation.value = ''; operationError.value = ''; dialog.value = 'server'
 }
 function dismiss() { dialog.value = null; token.value = ''; validation.value = '' }
-function hideServer() { revealedServer.value = '' }
-onUnmounted(() => { dismiss(); hideServer() })
-async function revealServer() {
-  if (blocked.value || revealBusy.value || !status.value?.serverSet) return
-  if (revealedServer.value) { hideServer(); return }
-  try {
-    const { value } = await ElMessageBox.prompt('输入管理员密码以查看服务器地址', '查看服务器地址', {
-      inputType: 'password', confirmButtonText: '查看', cancelButtonText: '取消', inputPlaceholder: '管理员密码',
-    })
-    const password = value?.trim()
-    if (!password) return
-    revealBusy.value = true
-    const result = await api.revealTunnelServer(password)
-    if (visible() && result?.server) revealedServer.value = result.server
-  } catch (err) {
-    if (err === 'cancel' || err === 'close') return
-    const message = err instanceof Error ? err.message : '查看失败'
-    if (visible()) ElMessage.error(message)
-  } finally { revealBusy.value = false }
-}
+onUnmounted(() => { dismiss() })
 async function save() {
   if (blocked.value) return
   let ok = false
   if (dialog.value === 'server') {
     ok = await submit('save-server', () => api.saveTunnelServer(server.value.trim(), token.value))
-    if (ok) hideServer()
   } else if (dialog.value === 'project') {
     const input = { ...draft.value, name: draft.value.name.trim(), domain: draft.value.domain.trim(), target: draft.value.target.trim() }
     if (!input.name || !input.target || !Number.isInteger(input.durationMinutes) || input.durationMinutes < 1 || input.durationMinutes > 1440) {
@@ -137,13 +114,7 @@ async function serviceAction(action: 'cert-generate' | 'cert-export') {
         <el-tooltip :disabled="secureExport" content="需要受信任的 HTTPS 或本机页面"><span><el-button link type="primary" :disabled="blocked || !secureExport || !status?.certExpiresAt" @click="serviceAction('cert-export')">导出证书</el-button></span></el-tooltip>
       </div></div>
       <template v-if="status">
-        <p class="server-line">服务器：
-          <span class="server-value">{{ serverDisplay }}</span>
-          <el-button v-if="status.serverSet" link type="primary" class="reveal-btn" :loading="revealBusy" :disabled="blocked" :aria-label="revealedServer ? '隐藏服务器地址' : '查看服务器地址'" @click="revealServer">
-            <el-icon :size="16"><Hide v-if="revealedServer" /><View v-else /></el-icon>
-          </el-button>
-          · 令牌{{ status.tokenSet ? '已设置' : '未设置' }}
-        </p>
+        <p class="server-line">服务器：<span class="server-value">{{ serverDisplay }}</span> · 令牌{{ status.tokenSet ? '已设置' : '未设置' }}</p>
         <p class="field-help">运行器{{ status.runnerAvailable ? '可用' : '不可用' }} · 网络隔离{{ !status.runnerAvailable ? '未知' : status.isolated ? '已就绪' : '未就绪' }} · {{ !status.runnerAvailable ? '目标列表未知' : status.targets.length ? `${status.targets.length} 个允许的目标` : '尚无允许的目标' }} · 证书：{{ certificate }}</p>
       </template>
       <p v-else class="muted">{{ reading ? '正在获取状态…' : '暂无有效状态' }}</p>
@@ -173,13 +144,16 @@ async function serviceAction(action: 'cert-generate' | 'cert-export') {
       <el-form class="tunnel-fields" label-position="top" :disabled="!!busy" @submit.prevent="save">
         <template v-if="dialog === 'server'">
           <el-form-item label="服务器地址"><el-input v-model="server" :placeholder="status?.serverSet ? '留空保留当前地址' : 'IPv4:端口，例如 203.0.113.10:17001'" />
-            <div class="field-help">换 VPS 时只改这里的 IP；主机策略用 <code>*:端口</code> 放行后不必再 SSH。</div>
+            <div class="field-help">换 VPS 时只改这里的 IP；主机策略用 <code>*:端口</code> 放行后不必再 SSH。界面只显示脱敏地址。</div>
           </el-form-item>
           <el-form-item label="访问令牌"><el-input v-model="token" type="password" autocomplete="new-password" :placeholder="status?.tokenSet ? '留空保留当前令牌' : '可稍后配置'" /></el-form-item>
         </template>
         <template v-else-if="dialog === 'project'">
           <el-form-item label="项目名称" required><el-input v-model="draft.name" /></el-form-item>
-          <el-form-item label="域名"><el-input v-model="draft.domain" placeholder="可先留空，开启前需填写独立域名" /></el-form-item>
+          <el-form-item label="域名"><el-input v-model="draft.domain" :placeholder="draft.id ? '留空保留当前域名' : '可先留空，开启前需填写独立域名'" />
+            <div v-if="currentDomain" class="field-help">当前：{{ currentDomain }} · 完整域名不会下发到浏览器</div>
+            <div v-else class="field-help">可先留空，开启前需填写独立域名</div>
+          </el-form-item>
           <div class="form-grid host-port"><el-form-item label="目标 IP:端口" required><el-select v-model="draft.target" filterable allow-create default-first-option placeholder="选择目标或输入 IP:端口">
             <el-option v-for="target in status?.targets" :key="target" :label="target" :value="target" />
           </el-select></el-form-item><el-form-item label="开启时长（分钟）" required><el-input-number v-model="draft.durationMinutes" :min="1" :max="1440" :precision="0" controls-position="right" /></el-form-item></div>
@@ -194,7 +168,6 @@ async function serviceAction(action: 'cert-generate' | 'cert-export') {
 <style scoped>
 .server-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
 .server-value { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
-.reveal-btn { margin: 0 2px; padding: 0 4px; min-height: 24px; vertical-align: middle; }
 .tunnel-fields :deep(.el-input__wrapper), .tunnel-fields :deep(.el-select__wrapper) {
   --el-input-focus-border-color: var(--app-border);
   border: 1px solid var(--app-border);

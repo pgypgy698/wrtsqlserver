@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -69,17 +70,71 @@ func (m *tunnelManager) certDir(create bool) (string, error) {
 	return dir, tunnelPrivateDir(dir, create)
 }
 
+// redactTunnelLabel masks the middle of one DNS label; short labels become all '*'.
+func redactTunnelLabel(label string) string {
+	n := len(label)
+	switch {
+	case n == 0:
+		return ""
+	case n <= 2:
+		return strings.Repeat("*", n)
+	case n <= 4:
+		return label[:1] + strings.Repeat("*", n-2) + label[n-1:]
+	default:
+		return label[:2] + strings.Repeat("*", n-3) + label[n-1:]
+	}
+}
+
+// redactTunnelDomain returns a display-only domain; the final label (TLD) stays readable.
+func redactTunnelDomain(domain string) string {
+	domain = strings.ToLower(strings.TrimSpace(domain))
+	if domain == "" {
+		return ""
+	}
+	parts := strings.Split(domain, ".")
+	for i := range parts {
+		if i == len(parts)-1 && len(parts) >= 2 {
+			continue
+		}
+		parts[i] = redactTunnelLabel(parts[i])
+	}
+	return strings.Join(parts, ".")
+}
+
+// redactTunnelServer keeps the port and first/last IPv4 octets; never returns a usable endpoint.
+func redactTunnelServer(server string) string {
+	server = strings.TrimSpace(server)
+	if server == "" {
+		return ""
+	}
+	host, port, err := net.SplitHostPort(server)
+	if err != nil {
+		return "***"
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil || !ip.Is4() {
+		return "***:" + port
+	}
+	octets := strings.Split(ip.String(), ".")
+	return fmt.Sprintf("%s.***.***.%s:%s", octets[0], octets[3], port)
+}
+
 // writeView exposes only fields in the public contract, even if the runner protocol grows.
-// The server endpoint stays redacted here; reveal-server returns it after password confirmation.
+// Domains and the frps endpoint are redacted here; plaintext never leaves the encrypted store via this API.
 func (m *tunnelManager) writeView(w http.ResponseWriter, c tunnelConfig, s devtunnel.Status, available bool) {
-	v := tunnelView{ServerSet: c.Server != "", TokenSet: c.Token != "", RunnerAvailable: available, Projects: []tunnelViewProject{}, Targets: []string{}}
+	v := tunnelView{
+		Server: redactTunnelServer(c.Server), ServerSet: c.Server != "", TokenSet: c.Token != "",
+		RunnerAvailable: available, Projects: []tunnelViewProject{}, Targets: []string{},
+	}
 	if available {
 		v.Enabled = s.Enabled
 		v.Isolated = s.Isolated
 		v.Targets = append(v.Targets, s.Targets...)
 	}
 	for _, p := range c.Projects {
-		v.Projects = append(v.Projects, tunnelViewProject{p, projectState(s, available, p.ID)})
+		shown := p
+		shown.Domain = redactTunnelDomain(p.Domain)
+		v.Projects = append(v.Projects, tunnelViewProject{shown, projectState(s, available, p.ID)})
 	}
 	dir, err := m.certDir(false)
 	if err == nil {
@@ -104,9 +159,6 @@ type tunnelInput struct {
 	export struct {
 		Confirm bool `json:"confirm"`
 	}
-	password struct {
-		Password string `json:"password"`
-	}
 }
 
 // decodeTunnelAction binds each action to its own strict JSON schema before acquiring the mutation gate.
@@ -124,8 +176,6 @@ func decodeTunnelAction(w http.ResponseWriter, r *http.Request, action string) (
 		dst = &struct{}{}
 	case "cert-export":
 		dst = &in.export
-	case "reveal-server":
-		dst = &in.password
 	default:
 		apiError(w, 404, "unknown tunnel action")
 		return in, false
@@ -181,10 +231,6 @@ func (app *App) handleDevTunnels(w http.ResponseWriter, r *http.Request) {
 		m.export(w)
 		return
 	}
-	if action == "reveal-server" {
-		app.revealServer(w, r, in.password.Password, c)
-		return
-	}
 	s, err := m.session(ctx)
 	available := err == nil
 	if root {
@@ -199,25 +245,6 @@ func (app *App) handleDevTunnels(w http.ResponseWriter, r *http.Request) {
 	default:
 		m.operate(ctx, w, action, in.id.ID, c, s, available)
 	}
-}
-
-// revealServer returns the stored endpoint only after a fresh administrator password check.
-func (app *App) revealServer(w http.ResponseWriter, r *http.Request, password string, c tunnelConfig) {
-	if !app.auth.allowLogin(r.RemoteAddr) {
-		w.Header().Set("Retry-After", "60")
-		apiError(w, 429, "too many login attempts")
-		return
-	}
-	if len(password) > 4096 || !app.auth.verifyPassword(password) {
-		apiError(w, 403, "password incorrect")
-		return
-	}
-	if c.Server == "" {
-		apiError(w, 404, "server not configured")
-		return
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, map[string]string{"server": c.Server})
 }
 
 // safeTunnelExport allows direct TLS, or both a local peer and a loopback Host (e.g. SSH forwarding).
@@ -366,6 +393,10 @@ func (m *tunnelManager) edit(w http.ResponseWriter, action string, in tunnelInpu
 			if !closedProject(s, available, p.ID) {
 				apiError(w, 409, "confirm project closed before editing")
 				return
+			}
+			// Empty domain keeps the stored value; clients only receive redacted domains and must re-enter to change.
+			if p.Domain == "" {
+				p.Domain = c.Projects[i].Domain
 			}
 			c.Projects[i] = p
 		}
