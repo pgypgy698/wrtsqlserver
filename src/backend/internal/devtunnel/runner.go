@@ -301,7 +301,7 @@ func (r *runner) openLocked(ctx context.Context, q Request) (Status, error) {
 	}
 	r.mu.Lock()
 	p, isolated := r.inspect()
-	if !registered || ctx.Err() != nil || r.projects[q.ProjectID] != j || j.state != "opening" || !active(j) || !r.enabled || q.Boot != r.boot || !isolated {
+	if !registered || ctx.Err() != nil || r.projects[q.ProjectID] != j || j.state != "opening" || !active(j) || q.Boot != r.boot || !isolated {
 		if r.projects[q.ProjectID] == j {
 			r.kill(q.ProjectID)
 		}
