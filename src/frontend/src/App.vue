@@ -22,7 +22,21 @@ const authenticated = ref(false)
 const checking = ref(true)
 const sessionError = ref('')
 const loggingOut = ref(false)
-const page = ref<'overview' | 'mappings' | 'proxies' | 'redis' | 'dev-tunnels'>('overview')
+type WorkspacePage = 'overview' | 'mappings' | 'proxies' | 'redis' | 'dev-tunnels'
+const workspacePages = new Set<WorkspacePage>(['overview', 'mappings', 'proxies', 'redis', 'dev-tunnels'])
+/** 从地址栏 hash 恢复当前页，刷新后停留在原页面。 */
+function pageFromHash(): WorkspacePage {
+  const raw = window.location.hash.replace(/^#\/?/, '')
+  return workspacePages.has(raw as WorkspacePage) ? raw as WorkspacePage : 'overview'
+}
+const page = ref<WorkspacePage>(pageFromHash())
+/** 切换工作区页面并写入 hash，便于刷新/分享保持当前位置。 */
+function setPage(next: string): void {
+  if (!workspacePages.has(next as WorkspacePage)) return
+  page.value = next as WorkspacePage
+  const hash = `#${page.value}`
+  if (window.location.hash !== hash) window.location.hash = hash
+}
 const portStatus = ref<PortsStatus | null>(null)
 const proxyRevision = ref(0)
 const mappingRevision = ref(0)
@@ -98,13 +112,23 @@ async function logout(): Promise<void> {
  * @returns 弹窗打开后的 Promise。
  */
 async function createProxy(): Promise<void> {
-  page.value = 'proxies'
+  setPage('proxies')
   await nextTick()
   proxiesPage.value?.create()
 }
 
-onMounted(() => { window.addEventListener('session-expired', expireSession); void checkSession() })
-onUnmounted(() => window.removeEventListener('session-expired', expireSession))
+function onHashChange(): void { page.value = pageFromHash() }
+
+onMounted(() => {
+  window.addEventListener('session-expired', expireSession)
+  window.addEventListener('hashchange', onHashChange)
+  if (!window.location.hash) history.replaceState(null, '', `#${page.value}`)
+  void checkSession()
+})
+onUnmounted(() => {
+  window.removeEventListener('session-expired', expireSession)
+  window.removeEventListener('hashchange', onHashChange)
+})
 </script>
 
 <template>
@@ -127,7 +151,7 @@ onUnmounted(() => window.removeEventListener('session-expired', expireSession))
     <div v-else class="workspace">
       <aside class="sidebar" aria-label="主导航">
         <div class="nav-caption">工作空间</div>
-        <el-menu :default-active="page" @select="page = $event">
+        <el-menu :key="page" :default-active="page" @select="setPage">
           <el-menu-item index="overview"><el-icon><DataLine /></el-icon><span>运行概览</span></el-menu-item>
           <el-menu-item index="mappings"><el-icon><Connection /></el-icon><span>端口映射</span></el-menu-item>
           <el-menu-item index="proxies"><el-icon><Monitor /></el-icon><span>SOCKS5 代理</span></el-menu-item>
@@ -140,7 +164,7 @@ onUnmounted(() => window.removeEventListener('session-expired', expireSession))
         <el-alert v-if="error && page !== 'dev-tunnels'" type="error" :closable="false" show-icon class="global-error">
           <template #title>{{ error }}</template><span>当前展示最近一次成功快照。</span><el-button link type="primary" :disabled="loading" @click="dashboard.refresh(true)">重新加载</el-button>
         </el-alert>
-        <OverviewPage v-show="page === 'overview'" :status="status" :mappings="mappings" :proxy-count="proxies.length" :loading="loading" @navigate="page = $event" />
+        <OverviewPage v-show="page === 'overview'" :status="status" :mappings="mappings" :proxy-count="proxies.length" :loading="loading" @navigate="setPage" />
         <PortsPanel v-show="page === 'mappings'" :active="page === 'mappings'" :revision="mappingRevision" @status="portStatus = $event" />
         <MappingsPage v-show="page === 'mappings'" :active="page === 'mappings'" :proxy-revision="proxyRevision" :port-status="portStatus" :mappings="mappings" :proxies="proxies" :loading="loading" @changed="mappingsChanged" @create-proxy="createProxy" />
         <ProxiesPage v-show="page === 'proxies'" ref="proxiesPage" :mappings="mappings" :proxies="proxies" :loading="loading" @changed="proxiesChanged" />
