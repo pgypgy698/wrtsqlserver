@@ -1,0 +1,19 @@
+[Unit]
+Description=DB relay developer-tunnel standing isolation proof
+Documentation=file:///usr/local/libexec/db-relay-tunnel-host.py
+After=docker.service db-relay-tunnel-guard.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+Restart=on-failure
+RestartSec=15
+TimeoutStartSec=120
+TimeoutStopSec=20
+KillMode=control-group
+NoNewPrivileges=yes
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/db-relay-tunnel-proof-start.py
+
+[Install]
+WantedBy=multi-user.target

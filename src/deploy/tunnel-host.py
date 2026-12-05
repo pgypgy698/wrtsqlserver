@@ -460,18 +460,40 @@ def proof_expiry(digest):
     return row['expiresAt']
 
 
+def _maintain_hard_failure(exc):
+    """True when standing mode must revoke: policy/nft drift, never transient Docker blips."""
+    msg = str(exc)
+    markers = (
+        'owned rules/order differ', 'approval missing', 'approved policy bytes changed',
+        'policy changed during verification', 'invalid policy', 'invalid existing proof',
+        'invalid manual approval seal', 'maintenance stopped',
+    )
+    return any(marker in msg for marker in markers)
+
+
 def maintenance(a):
     """Extend an existing unbroken approval; never bootstrap a proof or repair host rules.
 
     --minutes 1..180: bounded window. --minutes 0: standing session until SIGTERM/stop
     (or host reboot; /run proofs are volatile). Continuous nft/policy checks still apply.
+    Standing mode retries transient Docker/runner timeouts instead of immediately revoking.
     """
     need(a.minutes is not None and 0 <= a.minutes <= 180 and re.fullmatch('[0-9a-f]{64}', a.policy_sha256 or ''),
          'maintenance duration (0=until stop, or 1–180) and exact operator-approved policy digest required')
-    def interrupted(signum, frame):
-        raise ValueError('maintenance stopped or check timed out')
-    for sig in [signal.SIGTERM, signal.SIGALRM]:
-        signal.signal(sig, interrupted)
+
+    class Stopped(Exception):
+        pass
+
+    class CheckTimeout(Exception):
+        pass
+
+    def on_signal(signum, frame):
+        if signum == signal.SIGTERM:
+            raise Stopped('maintenance stopped')
+        raise CheckTimeout('check timed out')
+
+    for sig in (signal.SIGTERM, signal.SIGALRM):
+        signal.signal(sig, on_signal)
     standing = a.minutes == 0
     deadline = None if standing else time.monotonic() + 60 * a.minutes
     digest = a.policy_sha256
@@ -480,11 +502,24 @@ def maintenance(a):
         try:
             print('Started proof maintenance for a standing session (until stop).' if standing else
                   'Started proof maintenance for a bounded operator-approved window.', flush=True)
+            failures = 0
             while standing or time.monotonic() < deadline:
-                signal.alarm(15)
-                previous = proof_expiry(digest)
-                verify_action(a, 'maintain', previous)
-                signal.alarm(0)
+                signal.alarm(30 if standing else 15)
+                try:
+                    previous = proof_expiry(digest)
+                    verify_action(a, 'maintain', previous)
+                    failures = 0
+                except Stopped:
+                    raise
+                except (CheckTimeout, ValueError, OSError, FileNotFoundError, subprocess.SubprocessError, TypeError, KeyError) as exc:
+                    if not standing or _maintain_hard_failure(exc):
+                        raise ValueError(str(exc) if str(exc) else type(exc).__name__) from None
+                    failures += 1
+                    print(f'Transient maintain check failed ({failures}/45): {type(exc).__name__}: {exc}', flush=True)
+                    if failures >= 45:  # ~6 minutes of consecutive blips
+                        raise ValueError('standing proof abandoned after repeated transient failures') from None
+                finally:
+                    signal.alarm(0)
                 if standing:
                     time.sleep(8)
                 else:
